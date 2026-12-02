@@ -1,0 +1,58 @@
+name: build whisper.cpp (Windows x64, Vulkan)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'whisper.cpp tag/branch'
+        required: false
+        default: 'v1.9.6'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout whisper.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: ${{ inputs.ref }}
+          path: src
+
+      - name: Ensure Vulkan SDK
+        shell: pwsh
+        run: |
+          if ($env:VULKAN_SDK) {
+            Write-Host "Vulkan SDK present: $env:VULKAN_SDK"
+          } else {
+            Write-Host "Installing Vulkan SDK via choco"
+            choco install vulkan-sdk -y --no-progress
+            $sdk = Get-ChildItem 'C:\VulkanSDK' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+            "VULKAN_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          where glslc
+          glslc --version
+
+      - name: Configure
+        working-directory: src
+        run: cmake -B build -DGGML_VULKAN=ON -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        working-directory: src
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $bins = Get-ChildItem src\build\bin\Release -File -Include *.exe,*.dll -Recurse -ErrorAction SilentlyContinue
+          if (-not $bins) { $bins = Get-ChildItem src\build -File -Include *.exe,*.dll -Recurse }
+          Copy-Item $bins.FullName dist -Force
+          Get-ChildItem dist | Select-Object Name,Length | Format-Table -AutoSize
+          Compress-Archive -Path dist\* -DestinationPath whisper-vulkan-win-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whisper-vulkan-win-x64
+          path: whisper-vulkan-win-x64.zip
+          if-no-files-found: error
